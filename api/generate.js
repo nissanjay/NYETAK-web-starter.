@@ -10,30 +10,26 @@ export default async function handler(req, res) {
     if (!comic && (!image || !prompt?.trim())) return res.status(400).json({ error: "Untuk generator biasa, gambar referensi dan prompt wajib diisi." });
     if (comic && !story?.trim() && !prompt?.trim()) return res.status(400).json({ error: "Isi arahan cerita komik terlebih dahulu." });
     if (image && image.length > 6_000_000) return res.status(413).json({ error: "Gambar terlalu besar. Coba gambar di bawah 4 MB." });
-    const input = [];
-    if (image && mimeType && /^image\/(png|jpeg|webp)$/.test(mimeType)) input.push({ type: "image", mime_type: mimeType, data: image });
-    input.push({ type: "text", text: instruction });
-    const upstream = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+    const parts = [];
+    if (image && mimeType && /^image\/(png|jpeg|webp)$/.test(mimeType)) parts.push({ inline_data: { mime_type: mimeType, data: image } });
+    parts.push({ text: instruction });
+    const upstream = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent", {
       method: "POST",
       headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: "gemini-3.1-flash-image",
-        input,
-        response_format: { type: "image", aspect_ratio: comic ? (format === "Comic page" ? "3:4" : "9:16") : "1:1", image_size: "1K" }
+        contents: [{ parts }],
+        generationConfig: {
+          responseModalities: ["TEXT", "IMAGE"],
+          imageConfig: { aspectRatio: comic ? (format === "Comic page" ? "3:4" : "9:16") : "1:1", imageSize: "1K" }
+        }
       })
     });
     const data = await upstream.json();
     if (!upstream.ok) return res.status(upstream.status).json({ error: data.error?.message || "Model gambar gagal memproses permintaan." });
-    let generated = data.output_image?.data;
-    let mime = data.output_image?.mime_type || "image/png";
-    if (!generated) {
-      for (const step of data.steps || []) {
-        for (const part of step.content || []) {
-          if (part.type === "image" && part.data) { generated = part.data; mime = part.mime_type || mime; break; }
-        }
-        if (generated) break;
-      }
-    }
+    const partsOut = data.candidates?.[0]?.content?.parts || [];
+    const output = partsOut.find(p => p.inlineData?.data || p.inline_data?.data);
+    const generated = output?.inlineData?.data || output?.inline_data?.data;
+    const mime = output?.inlineData?.mimeType || output?.inline_data?.mime_type || "image/png";
     if (!generated) return res.status(502).json({ error: "Model selesai tetapi tidak mengembalikan gambar. Coba lagi." });
     return res.status(200).json({ image: generated, mimeType: mime });
   } catch (err) {
